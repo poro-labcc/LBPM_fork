@@ -1,51 +1,13 @@
-ARG UBUNTU_SNAPSHOT=20250501T000000Z
-FROM nvidia/cuda:11.2.2-devel-ubuntu20.04@sha256:65879f7299f35cd232f3b54e24081d569db2be1f31820728aef8a44240a305a8 AS builder
-
-ARG UBUNTU_SNAPSHOT
+ARG BASE_VERSION=1.0
+FROM lbpm-base-dev:${BASE_VERSION} AS source
 ARG BUILD_JOBS=4
-
-RUN rm -f /etc/apt/sources.list.d/*.list && \
-    echo "deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/ focal main universe" > /etc/apt/sources.list && \
-    echo "deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/ focal-updates main universe" >> /etc/apt/sources.list && \
-    echo "deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/ focal-security main universe" >> /etc/apt/sources.list && \
-    apt-get update && \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        build-essential gfortran cmake git wget ca-certificates \
-        libhdf5-dev zlib1g-dev \
-        libnuma-dev libibverbs-dev librdmacm-dev libpmi2-0-dev && \
-    rm -rf /var/lib/apt/lists/*
-
-WORKDIR /home/lbpm/sources
-
-RUN wget --https-only -O ucx-1.16.0.tar.gz \
-        https://github.com/openucx/ucx/releases/download/v1.16.0/ucx-1.16.0.tar.gz && \
-    echo 'f73770d3b583c91aba5fb07557e655ead0786e057018bfe42f0ebe8716e9d28c  ucx-1.16.0.tar.gz' | sha256sum -c - && \
-    tar -xzf ucx-1.16.0.tar.gz && \
-    cd ucx-1.16.0 && \
-    ./contrib/configure-release --prefix=/opt/ucx --libdir=/opt/ucx/lib \
-        --with-cuda=/usr/local/cuda --with-verbs=/usr --with-rdmacm=/usr \
-        --with-march=x86-64 --enable-mt --enable-logging --disable-static && \
-    make -j"${BUILD_JOBS}" && make install
-
-ENV LD_LIBRARY_PATH="/opt/ucx/lib:${LD_LIBRARY_PATH}"
-
-RUN wget --https-only -O openmpi-4.1.8.tar.gz \
-        https://download.open-mpi.org/release/open-mpi/v4.1/openmpi-4.1.8.tar.gz && \
-    echo 'fb41086bbed9300baa2f3d7572491facfe5257412fa524ec5a396aa9101d5c62  openmpi-4.1.8.tar.gz' | sha256sum -c - && \
-    tar -xzf openmpi-4.1.8.tar.gz && \
-    cd openmpi-4.1.8 && \
-    ./configure --prefix=/opt/mpi --with-cuda=/usr/local/cuda \
-        --with-ucx=/opt/ucx --with-pmi=/usr \
-        --with-pmi-libdir=/usr/lib/x86_64-linux-gnu --with-slurm && \
-    make -j"${BUILD_JOBS}" && make install
-
-ENV PATH="/opt/mpi/bin:${PATH}"
-ENV LD_LIBRARY_PATH="/opt/mpi/lib:${LD_LIBRARY_PATH}"
-
 COPY . /home/lbpm/source/
 
-RUN git -C /home/lbpm/source rev-parse HEAD > /home/lbpm/LBPM_REVISION
+FROM source AS revision
+ARG LBPM_REVISION
+RUN if [ -n "$LBPM_REVISION" ]; then echo "$LBPM_REVISION"; else git -C /home/lbpm/source rev-parse HEAD; fi > /home/lbpm/LBPM_REVISION
 
+FROM source AS build-cpu
 WORKDIR /home/lbpm/build-cpu
 RUN cmake /home/lbpm/source \
         -D CMAKE_INSTALL_RPATH=/lbpm/cpu/lib \
@@ -62,6 +24,13 @@ RUN cmake /home/lbpm/source \
         -D USE_CUDA=0 && \
     make -j"${BUILD_JOBS}" && make install
 
+RUN mkdir -p /out/lib && \
+    cp bin/* /out/ && \
+    cp -a lib/liblbpm-wia.so* /out/lib/ && \
+    find /out -maxdepth 1 -type f \( -name 'Test*' -o -name 'test*' \) -delete && \
+    find /out -type f -exec strip --strip-unneeded {} +
+
+FROM source AS build-gpu
 ENV LIBRARY_PATH="/usr/local/cuda/lib64:${LIBRARY_PATH}"
 WORKDIR /home/lbpm/build-gpu
 RUN cmake /home/lbpm/source \
@@ -93,48 +62,20 @@ RUN cmake /home/lbpm/source \
             -gencode=arch=compute_86,code=sm_86" && \
     make -j"${BUILD_JOBS}" && make install
 
-RUN mkdir -p /home/lbpm/runtime/cpu/lib /home/lbpm/runtime/gpu/lib && \
-    cp /home/lbpm/build-cpu/bin/* /home/lbpm/runtime/cpu/ && \
-    cp /home/lbpm/build-gpu/bin/* /home/lbpm/runtime/gpu/ && \
-    cp -a /home/lbpm/build-cpu/lib/liblbpm-wia.so* /home/lbpm/runtime/cpu/lib/ && \
-    cp -a /home/lbpm/build-gpu/lib/liblbpm-wia.so* /home/lbpm/runtime/gpu/lib/ && \
-    find /home/lbpm/runtime -maxdepth 2 -type f \( -name 'Test*' -o -name 'test*' \) -delete && \
-    find /home/lbpm/runtime -type f -exec strip --strip-unneeded {} + && \
-    rm -rf /opt/mpi/include /opt/mpi/share/man \
-        /opt/ucx/include /opt/ucx/share/man
+RUN mkdir -p /out/lib && \
+    cp bin/* /out/ && \
+    cp -a lib/liblbpm-wia.so* /out/lib/ && \
+    find /out -maxdepth 1 -type f \( -name 'Test*' -o -name 'test*' \) -delete && \
+    find /out -type f -exec strip --strip-unneeded {} +
 
-FROM nvidia/cuda:11.2.2-base-ubuntu20.04@sha256:86202aceb9658429dde28dc072fe71b85749a9ffe81c09b711640fd4d6986576 AS runtime
+FROM lbpm-base-run:${BASE_VERSION} AS common
+COPY --from=revision /home/lbpm/LBPM_REVISION /lbpm/LBPM_REVISION
 
-ARG UBUNTU_SNAPSHOT
+FROM common AS cpu
+COPY --from=build-cpu /out/ /lbpm/cpu/
 
-RUN rm -f /etc/apt/sources.list.d/*.list && \
-    echo "deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/ focal main universe" > /etc/apt/sources.list && \
-    echo "deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/ focal-updates main universe" >> /etc/apt/sources.list && \
-    echo "deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/ focal-security main universe" >> /etc/apt/sources.list && \
-    apt-get update && \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        libstdc++6 libgfortran5 libhdf5-103 zlib1g \
-        libnuma1 libibverbs1 ibverbs-providers librdmacm1 libpmi2-0 && \
-    rm -rf /var/lib/apt/lists/* && \
-    useradd --create-home --home-dir /home/lbpm --shell /bin/bash lbpm && \
-    mkdir /work && chown lbpm:lbpm /work
+FROM common AS gpu
+COPY --from=build-gpu /out/ /lbpm/gpu/
 
-COPY --from=builder /opt/ucx/ /opt/ucx/
-COPY --from=builder /home/lbpm/LBPM_REVISION /lbpm/LBPM_REVISION
-COPY --from=builder /opt/mpi/ /opt/mpi/
-COPY --from=builder /home/lbpm/runtime/cpu/ /lbpm/cpu/
-COPY --from=builder /home/lbpm/runtime/gpu/ /lbpm/gpu/
-
-ENV PATH="/opt/mpi/bin:/opt/ucx/bin:${PATH}"
-ENV LD_LIBRARY_PATH="/opt/mpi/lib:/opt/ucx/lib:${LD_LIBRARY_PATH}"
-ENV OMPI_MCA_opal_warn_on_missing_libcuda=0
-
-RUN test -f /opt/ucx/lib/ucx/libuct_cuda.so && \
-    ompi_info --parsable --param pml ucx | grep -F 'mca:pml:ucx:' && \
-    ompi_info --parsable --param pmix s2 | grep -F 'mca:pmix:s2:' && \
-    ucx_info -v
-
-WORKDIR /work
-USER lbpm
-ENTRYPOINT []
-CMD ["/bin/bash"]
+FROM cpu AS both
+COPY --from=build-gpu /out/ /lbpm/gpu/
