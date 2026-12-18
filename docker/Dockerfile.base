@@ -1,6 +1,10 @@
 ARG UBUNTU_SNAPSHOT=20250501T000000Z
 FROM nvidia/cuda:11.2.2-devel-ubuntu20.04@sha256:65879f7299f35cd232f3b54e24081d569db2be1f31820728aef8a44240a305a8 AS base-dev
 
+LABEL org.opencontainers.image.source="https://github.com/poro-labcc/LBPM"
+LABEL org.opencontainers.image.title="LBPM Base Development"
+LABEL org.opencontainers.image.description="Development environment for LBPM with CUDA, OpenMPI, UCX, HDF5 and SILO"
+
 ARG UBUNTU_SNAPSHOT
 ARG BUILD_JOBS=4
 
@@ -11,7 +15,7 @@ RUN rm -f /etc/apt/sources.list.d/*.list && \
     apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         build-essential gfortran cmake git wget ca-certificates \
-        libhdf5-dev zlib1g-dev \
+        libhdf5-dev zlib1g-dev libsilo-dev \
         libnuma-dev libibverbs-dev librdmacm-dev libpmi2-0-dev && \
     rm -rf /var/lib/apt/lists/*
 
@@ -56,7 +60,7 @@ RUN rm -f /etc/apt/sources.list.d/*.list && \
     echo "deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/ focal-security main universe" >> /etc/apt/sources.list && \
     apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        libstdc++6 libgfortran5 libhdf5-103 zlib1g \
+        libstdc++6 libgfortran5 libhdf5-103 zlib1g libsiloh5-0 \
         libnuma1 libibverbs1 ibverbs-providers librdmacm1 libpmi2-0 && \
     rm -rf /var/lib/apt/lists/* && \
     useradd --create-home --home-dir /home/lbpm --shell /bin/bash lbpm && \

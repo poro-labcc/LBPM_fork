@@ -1,5 +1,6 @@
+ARG BASE_PREFIX=ghcr.io/poro-labcc/
 ARG BASE_VERSION=1.0
-FROM lbpm-base-dev:${BASE_VERSION} AS source
+FROM ${BASE_PREFIX}lbpm-base-dev:${BASE_VERSION} AS source
 ARG BUILD_JOBS=4
 COPY . /home/lbpm/source/
 
@@ -18,9 +19,11 @@ RUN cmake /home/lbpm/source \
         -D CMAKE_CXX_COMPILER=mpicxx \
         -D CMAKE_CXX_STANDARD=14 \
         -D MPIEXEC_EXECUTABLE=/opt/mpi/bin/mpiexec \
-        -D USE_TIMER=0 -D USE_NETCDF=0 -D USE_SILO=0 \
+        -D USE_TIMER=0 -D USE_NETCDF=0 -D USE_SILO=1 \
         -D USE_HDF5=1 \
         -D HDF5_DIRECTORY=/usr/lib/x86_64-linux-gnu/hdf5/serial \
+        -D SILO_DIRECTORY=/usr \
+        -D SILO_LIB=/usr/lib/x86_64-linux-gnu/libsiloh5.so \
         -D USE_CUDA=0 && \
     make -j"${BUILD_JOBS}" && make install
 
@@ -42,9 +45,11 @@ RUN cmake /home/lbpm/source \
         -D CMAKE_CXX_COMPILER=mpicxx \
         -D CMAKE_CXX_STANDARD=14 \
         -D MPIEXEC_EXECUTABLE=/opt/mpi/bin/mpiexec \
-        -D USE_TIMER=0 -D USE_NETCDF=0 -D USE_SILO=0 \
+        -D USE_TIMER=0 -D USE_NETCDF=0 -D USE_SILO=1 \
         -D USE_HDF5=1 \
         -D HDF5_DIRECTORY=/usr/lib/x86_64-linux-gnu/hdf5/serial \
+        -D SILO_DIRECTORY=/usr \
+        -D SILO_LIB=/usr/lib/x86_64-linux-gnu/libsiloh5.so \
         -D USE_CUDA=1 \
         -D CMAKE_CUDA_FLAGS="\
             -gencode=arch=compute_35,code=sm_35 \
@@ -68,7 +73,7 @@ RUN mkdir -p /out/lib && \
     find /out -maxdepth 1 -type f \( -name 'Test*' -o -name 'test*' \) -delete && \
     find /out -type f -exec strip --strip-unneeded {} +
 
-FROM lbpm-base-run:${BASE_VERSION} AS common
+FROM ${BASE_PREFIX}lbpm-base-run:${BASE_VERSION} AS common
 COPY --from=revision /home/lbpm/LBPM_REVISION /lbpm/LBPM_REVISION
 
 FROM common AS cpu
